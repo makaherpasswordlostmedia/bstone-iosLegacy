@@ -688,7 +688,7 @@ jobs:
             /Volumes/Symbian/toolchain
             /Volumes/Symbian/sdks
             /Volumes/Symbian/gnupoc
-          key: symbian3-toolchain-${{ env.TOOLCHAIN_REF }}-${{ env.GNUPOC_COMMIT }}-${{ env.GCC4SYMBIAN_COMMIT }}
+          key: symbian3-toolchain-cxx1-${{ env.TOOLCHAIN_REF }}-${{ env.GNUPOC_COMMIT }}-${{ env.GCC4SYMBIAN_COMMIT }}
 
       - name: Build toolchain and install SDK (cache miss)
         if: steps.cache.outputs.cache-hit != 'true'
@@ -706,6 +706,19 @@ jobs:
           Scripts/fetch-sdk.sh
           Scripts/build-host-tools.sh
           Scripts/build-gcc.sh
+          # build-gcc.sh builds only gcc + libgcc. BStone needs the C++ library: libstdc++ headers, libsupc++ and libstdc++.a
+          # (the in-tree libstdc++-v3 is already configured for arm-none-symbianelf by build-gcc.sh).
+          set +e
+          B="${N8_SRC:-/Volumes/Symbian/src}/gcc-build/build-gcc"
+          make -C "$B" -j"$JOBS" all-target-libstdc++-v3 2>&1 | tail -40
+          make -C "$B" install-target-libstdc++-v3 2>&1 | tail -20
+          if ! find /Volumes/Symbian/toolchain -path '*include/c++/*' -name vector | grep -q .; then
+            echo "full libstdc++ build failed, installing the headers only"
+            make -C "$B/arm-none-symbianelf/libstdc++-v3" install-headers 2>&1 | tail -20
+          fi
+          find /Volumes/Symbian/toolchain \( -path '*include/c++/*' -name vector -o -name 'libstdc++.a' -o -name 'libsupc++.a' \) | head
+          find /Volumes/Symbian/toolchain -path '*include/c++/*' -name vector | grep -q . || { echo "::error::libstdc++ headers were not installed"; exit 1; }
+          set -e
           Scripts/install-sdk.sh
 
       - name: Save toolchain cache
