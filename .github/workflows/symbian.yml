@@ -2,7 +2,9 @@ name: Build Symbian^3 SIS (BStone)
 
 # host-test : PC checks - every translation unit of the Symbian build compiles, nothing still needs SDL2/GL/Vulkan/OpenAL
 #             (symbian/tools/hostcheck.sh)
-# build-sis : Symbian^3 toolchain (fieldops-dev/symbian3-toolchain, macOS runner). First run builds GCC (~2 h, cached).
+# build-sis : Ubuntu runner, no third-party toolchain repo: GCC4Symbian (arm-none-symbianelf) built from source + gnupoc-package tools
+#             + Symbian^3 SDK from repo variable SYMBIAN_SDK_URL (direct zip URL; optional SYMBIAN_SDK_INSTALLER). First run builds
+#             GCC (~2 h) and the tools, both cached. Output: UNSIGNED bstone.sis (sign it yourself, e.g. with your own cert).
 # Self-contained: the whole port (symbian/ + a patch of src/bstone/src/bstone_audio_mixer.cpp) is embedded below as base64 and
 # unpacked into the checkout at the start of each job. Only this file has to be added to a BStone repository.
 # The game data (Blake Stone .BS6 / .VSI files) is NOT part of the package: copy it to E:\BStone\ on the phone.
@@ -15,9 +17,6 @@ on:
   workflow_dispatch:
 
 env:
-  TOOLCHAIN_REPO: fieldops-dev/symbian3-toolchain
-  TOOLCHAIN_REF: a96f917e6c8f02fe4f7c2186f8df760d3d9d832a
-  SYMBIAN_VOL: /Volumes/Symbian
   GNUPOC_COMMIT: d3ddaf58c734ad3ab34dc60a012f9d4768a9ed3e
   GCC4SYMBIAN_COMMIT: fe1b15a1c25716d5c515f12593080d58f14d4c3f
 
@@ -672,9 +671,9 @@ jobs:
           symbian/tools/hostcheck.sh gnu++17
 
   build-sis:
-    name: Build bstone.sisx
+    name: Build bstone.sis
     needs: host-test
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -1318,70 +1317,165 @@ jobs:
           tar xzf "$RUNNER_TEMP/port.tgz" -C src
           ls src/symbian
 
-      - name: Check out symbian3-toolchain
-        uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential perl python3 curl wget ca-certificates git unzip p7zip-full unshield \
+            libgmp-dev libmpfr-dev libmpc-dev libisl-dev libssl-dev zlib1g-dev texinfo flex bison xz-utils bzip2 file
+
+      - name: Restore GCC cache
+        id: cache-gcc
+        uses: actions/cache/restore@v4
         with:
-          repository: ${{ env.TOOLCHAIN_REPO }}
-          ref: ${{ env.TOOLCHAIN_REF }}
-          path: toolchain
+          path: ~/gcc-builds
+          key: symbian-gcc-v1-${{ env.GCC4SYMBIAN_COMMIT }}
 
-      - name: Create case-sensitive APFS volume
+      - name: Build GCC for arm-none-symbianelf (cache miss)
+        if: steps.cache-gcc.outputs.cache-hit != 'true'
         run: |
-          hdiutil create -size 24g -fs "Case-sensitive APFS" -volname Symbian -type SPARSE "$RUNNER_TEMP/symbian"
-          hdiutil attach "$RUNNER_TEMP/symbian.sparseimage" -mountpoint "$SYMBIAN_VOL"
-          sudo chown "$(id -u):$(id -g)" "$SYMBIAN_VOL"
+          set -eo pipefail
+          cd "$HOME"
+          git clone https://github.com/fedor4ever/GCC4Symbian GCC4Symbian
+          git -C GCC4Symbian checkout "$GCC4SYMBIAN_COMMIT"
+          # the final "make install" of GDB may fail (harmless); GCC itself is installed before that
+          ( cd GCC4Symbian && bash ./build-toolchain.sh ) > "$HOME/gcc-build.log" 2>&1 || true
+          tail -n 30 "$HOME/gcc-build.log"
+          CC="$(find "$HOME/gcc-builds" -type f -name arm-none-symbianelf-gcc | head -1)"
+          test -x "$CC" || { echo "::error::build-toolchain.sh did not produce arm-none-symbianelf-gcc"; exit 1; }
+          "$CC" --version | head -1
 
-      - name: Install Homebrew dependencies and Rosetta
-        run: |
-          brew install perl openssl@3 unshield make gmp mpfr libmpc isl gnu-sed
-          brew unlink perl
-          sudo softwareupdate --install-rosetta --agree-to-license || true
+      - name: Save GCC cache
+        if: steps.cache-gcc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/gcc-builds
+          key: ${{ steps.cache-gcc.outputs.cache-primary-key }}
 
-      - name: Restore toolchain cache
+      - name: Restore tools and SDK cache
         id: cache
         uses: actions/cache/restore@v4
         with:
           path: |
-            /Volumes/Symbian/toolchain
-            /Volumes/Symbian/sdks
-            /Volumes/Symbian/gnupoc
-          key: symbian3-toolchain-${{ env.TOOLCHAIN_REF }}-${{ env.GNUPOC_COMMIT }}-${{ env.GCC4SYMBIAN_COMMIT }}
+            ~/symbian
+            ~/gnupoc
+            ~/gnupoc-package
+          key: symbian-sdk-v3-${{ env.GNUPOC_COMMIT }}
 
-      - name: Build toolchain and install SDK (cache miss)
+      - name: Build gnupoc tools and install SDK (cache miss)
         if: steps.cache.outputs.cache-hit != 'true'
         env:
-          JOBS: 4
+          SDK_URL: ${{ vars.SYMBIAN_SDK_URL }}
+          SDK_MEGA_URL: "https://mega.nz/#!X5thgBwC!7zDVy5EkFK_HRKW8fQ3zOuTTz_g08SRkt_-V8cVLSdg"
+          SDK_INSTALLER: ${{ vars.SYMBIAN_SDK_INSTALLER }}
         run: |
           set -eo pipefail
-          cd toolchain
-          source Scripts/env.sh
-          mkdir -p "$N8_SRC"
-          git clone https://github.com/mstorsjo/gnupoc-package "$N8_SRC/gnupoc-package"
-          git -C "$N8_SRC/gnupoc-package" checkout "$GNUPOC_COMMIT"
-          git clone https://github.com/fedor4ever/GCC4Symbian "$N8_SRC/GCC4Symbian"
-          git -C "$N8_SRC/GCC4Symbian" checkout "$GCC4SYMBIAN_COMMIT"
-          Scripts/fetch-sdk.sh
-          Scripts/build-host-tools.sh
-          Scripts/build-gcc.sh
-          Scripts/install-sdk.sh
+          cd "$HOME"
+          git clone https://github.com/mstorsjo/gnupoc-package gnupoc-package
+          git -C gnupoc-package checkout "$GNUPOC_COMMIT"
 
-      - name: Save toolchain cache
+          echo "::group::gnupoc tools (makesis, rcomp, bmconv, ...)"
+          # these tools are 2010-era C++: build them with a permissive g++ (e.g. pointer > 0 comparisons are errors in GCC 11)
+          # makesis-4 uses the OpenSSL 1.0 API (EVP_dss1, X509_OBJECT, ...): build 1.0.2u statically and point the tool builds at it
+          OSSL="$HOME/symbian/openssl102"
+          mkdir -p "$HOME/src" "$OSSL"
+          cd "$HOME/src"
+          wget -q -O ossl.tgz https://github.com/openssl/openssl/archive/refs/tags/OpenSSL_1_0_2u.tar.gz \
+            || wget -q -O ossl.tgz https://www.openssl.org/source/old/1.0.2/openssl-1.0.2u.tar.gz
+          tar xzf ossl.tgz
+          cd "$(ls -d openssl-* | head -1)"
+          ./config --prefix="$OSSL" --openssldir="$OSSL/ssl" no-shared no-asm no-tests -fPIC -w > /dev/null
+          make -j"$(nproc)" build_libs > /dev/null 2>&1 || make build_libs 2>&1 | tail -n 40
+          mkdir -p "$OSSL/lib" "$OSSL/include"
+          cp libcrypto.a libssl.a "$OSSL/lib/"
+          cp -rL include/openssl "$OSSL/include/"
+          ls -l "$OSSL/lib"
+          cd "$HOME"
+
+          mkdir -p "$HOME/permissive-bin"
+          cat > "$HOME/permissive-bin/g++" <<WRAP
+          #!/bin/sh
+          exec /usr/bin/g++ -fpermissive -Wno-write-strings -I$OSSL/include -L$OSSL/lib "\$@" -ldl -lpthread
+          WRAP
+          cat > "$HOME/permissive-bin/gcc" <<WRAP
+          #!/bin/sh
+          exec /usr/bin/gcc -D__alloca=alloca -D__stat=stat -Wno-implicit-function-declaration -I$OSSL/include -L$OSSL/lib "\$@" -ldl -lpthread
+          WRAP
+          sed -i 's/^ *//' "$HOME/permissive-bin/g++" "$HOME/permissive-bin/gcc"
+          chmod +x "$HOME/permissive-bin/g++" "$HOME/permissive-bin/gcc"
+          cd gnupoc-package/tools
+          # -fpermissive does not cover this one: pointer ordered-compared with 0 is a hard error in GCC 11+
+          grep -rl --include='*.cpp' --include='*.h' -E '\(foundPath > 0\)' . | xargs -r sed -i 's/(foundPath > 0)/(foundPath != 0)/g'
+          T="$(ls | grep -E '^install_eka2' | head -1)"
+          test -n "$T" || { echo "::error::no install_eka2* script in gnupoc-package/tools"; ls; exit 1; }
+          PATH="$HOME/permissive-bin:$PATH" bash "./$T" "$HOME/symbian/tools"
+          echo "::endgroup::"
+          cd "$HOME"
+
+          echo "::group::SDK"
+          mkdir -p "$HOME/symbian/dl" "$HOME/symbian/sdk"
+          if [ -n "$SDK_URL" ]; then
+            curl -fL --retry 3 -o "$HOME/symbian/dl/sdk.zip" "$SDK_URL"
+          else
+            sudo apt-get install -y --no-install-recommends megatools
+            megadl --path "$HOME/symbian/dl/sdk.zip" "$SDK_MEGA_URL" \
+              || { echo "::error::MEGA download failed (quota/link dead). Set repo variable SYMBIAN_SDK_URL to a direct zip URL."; exit 1; }
+          fi
+          file "$HOME/symbian/dl/sdk.zip"
+          ls gnupoc-package/sdks
+          I="${SDK_INSTALLER:-$(ls gnupoc-package/sdks | grep -E '^install_gnupoc_symbian3$' | head -1)}"
+          test -n "$I" || { echo "::error::no suitable install_gnupoc_* script; set SYMBIAN_SDK_INSTALLER"; exit 1; }
+          echo "using installer: $I"
+          ( cd gnupoc-package/sdks && bash "./$I" "$HOME/symbian/dl/sdk.zip" "$HOME/symbian/sdk" )
+          rm -f "$HOME/symbian/dl/sdk.zip"   # keep the 800 MB archive out of the cache
+          echo "::endgroup::"
+
+      - name: Save tools and SDK cache
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
-            /Volumes/Symbian/toolchain
-            /Volumes/Symbian/sdks
-            /Volumes/Symbian/gnupoc
+            ~/symbian
+            ~/gnupoc
+            ~/gnupoc-package
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Install gnupoc wrappers
+        run: |
+          set -e
+          cd "$HOME/gnupoc-package/sdks"
+          bash ./install_wrapper "$HOME/gnupoc"
+          ls "$HOME/gnupoc"
+
+      - name: Write Symbian environment
+        run: |
+          set -e
+          CC="$(find "$HOME/gcc-builds" -type f -name arm-none-symbianelf-gcc | head -1)"
+          SDKDIR="$(dirname "$(find "$HOME/symbian/sdk" -maxdepth 4 -type d -name epoc32 | head -1)")"
+          test -d "$SDKDIR/epoc32" || { echo "::error::epoc32 not found under ~/symbian/sdk"; exit 1; }
+          {
+            echo "export EPOCROOT=\"$SDKDIR/\""
+            echo "export PATH=\"$(dirname "$CC"):$HOME/symbian/tools/bin:$HOME/gnupoc:$HOME/symbian/tools:$SDKDIR/epoc32/tools:\$PATH\""
+            # gnupoc's patched epoc32/tools wrappers use these natively built tools (rcomp, makesis, elf2e32, ...) instead of wine
+            echo "export EKA2TOOLS=\"$HOME/symbian/tools/bin\""
+            echo "export EKA1TOOLS=\"$HOME/symbian/tools/bin\""
+          } > "$HOME/symbian-env.sh"
+          cat "$HOME/symbian-env.sh"
+          ln -sfn "$HOME/symbian/tools" "$HOME/csl-gcc"
+          # The SDK's epoc32/tools/* are wine wrappers around the Windows .exe files. Point them at the natively built tools instead.
+          for t in "$HOME"/symbian/tools/bin/*; do
+            n="$(basename "$t")"; w="$SDKDIR/epoc32/tools/$n"
+            if [ -f "$w" ] && grep -q wine "$w"; then
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$t" > "$w"; chmod +x "$w"; echo "native: $n"
+            fi
+          done
 
       - name: Force the C++ standard for C++ sources
         run: |
           set -eo pipefail
-          source toolchain/Scripts/env.sh
+          source "$HOME/symbian-env.sh"
           GCCV=$(arm-none-symbianelf-gcc -dumpversion 2>/dev/null || echo 4)
           STDF="-std=gnu++14"
-          [ "${GCCV%%.*}" -lt 5 ] && { echo "cross gcc $GCCV is too old for BStone (needs C++14)"; exit 1; }
+          [ "${GCCV%%.*}" -lt 5 ] && { echo "::error::cross gcc $GCCV is too old for BStone (needs C++14)"; exit 1; }
           echo "STDF=$STDF" >> "$GITHUB_ENV"
           # the Symbian build rules compile C++ as C++98 and ignore -std in the .mmp: wrap the cross compiler so that the
           # standard is the LAST option of every C++ compile (the last -std wins)
@@ -1402,7 +1496,7 @@ jobs:
 
       - name: Check that the cross compiler has the C++ standard library BStone needs
         run: |
-          source toolchain/Scripts/env.sh
+          source "$HOME/symbian-env.sh"
           printf '#include <vector>\n#include <string>\n#include <memory>\n#include <functional>\n#include <chrono>\n#include <atomic>\n#include <algorithm>\n#include <unordered_map>\n#include <array>\n#include <mutex>\n#include <thread>\n#include <condition_variable>\nint main(){}\n' > /tmp/stdcheck.cpp
           if ! arm-none-symbianelf-g++ $STDF -fsyntax-only -I src/symbian/shim/cxx /tmp/stdcheck.cpp; then
             echo "::error::The cross toolchain has no usable libstdc++ headers. BStone needs the C++ standard library (see symbian/README.md, 'C++ runtime')."
@@ -1410,12 +1504,24 @@ jobs:
           fi
           echo "libstdc++ headers OK"
 
+      - name: Fix Perl build tools for modern Perl
+        run: |
+          set -eo pipefail
+          source "$HOME/symbian-env.sh"
+          # Symbian's Perl build tools predate Perl 5.22: defined(%hash) / defined(@array) is a fatal error now.
+          # Rewrite every form (with or without parens, @{...}{...} subscripts) to a plain truth test.
+          cat > "$RUNNER_TEMP/fixdef.pl" <<'PL'
+          s{\bdefined\s*(\(\s*)?([%@](?:\$?\w[\w:]*|(?&B))(?:(?&B)|\[[^\]]*\])*)(?(1)\s*\))(?(DEFINE)(?<B>\{(?:[^{}]++|(?&B))*\}))}{($2 ? 1 : 0)}gs;
+          PL
+          find "$EPOCROOT/epoc32/tools" -type f \( -name '*.pm' -o -name '*.pl' -o -name 'bldmake' -o -name 'abld' \) -print0 \
+            | xargs -0 perl -0777 -pi "$RUNNER_TEMP/fixdef.pl"
+          grep -rnE 'defined[[:space:]]*\(?[[:space:]]*[%@]' "$EPOCROOT/epoc32/tools" --include='*.pm' --include='*.pl' | head -10 || true
+
       - name: Generate .mmp and build
         run: |
           set -eo pipefail
-          source toolchain/Scripts/env.sh
-          ROOT="${EPOCROOT:-/Volumes/Symbian/sdks/symbian3/}"
-          has() { find "$ROOT/epoc32" -ipath "$1" 2>/dev/null | grep -q .; }
+          source "$HOME/symbian-env.sh"
+          has() { find "$EPOCROOT/epoc32" -ipath "$1" 2>/dev/null | grep -q .; }
           GLES=0
           if has '*/GLES2/gl2.h' && has '*/EGL/egl.h' && has '*/libglesv2.*' && has '*/libegl.*'; then GLES=1; fi
           echo "GLES 2 in SDK: $GLES"
@@ -1427,24 +1533,72 @@ jobs:
           abld build -keepgoing gcce urel 2>&1 | tee "$GITHUB_WORKSPACE/build.log" || true
           echo "=========== compile errors ==========="
           grep -E "error:|fatal error|undefined reference|multiple definition|\*\*\* \[|cannot find" "$GITHUB_WORKSPACE/build.log" \
-            | sed 's|/Users/runner/work/[^/]*/[^/]*/||g' | sort -u | head -80 || true
-          test -f "${EPOCROOT:-/Volumes/Symbian/sdks/symbian3/}epoc32/release/gcce/urel/bstone.exe" || { echo "bstone.exe was not built"; exit 1; }
+            | sed 's|/home/runner/work/[^/]*/[^/]*/||g' | sort -u | head -80 || true
+          test -f "${EPOCROOT}epoc32/release/gcce/urel/bstone.exe" || { echo "::error::bstone.exe was not built"; exit 1; }
 
-      - name: Package signed SIS
+      - name: Package unsigned SIS (makesis)
         run: |
           set -eo pipefail
-          source toolchain/Scripts/env.sh
+          source "$HOME/symbian-env.sh"
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          "$N8_REPO/Scripts/package-sis.sh" src/symbian/sis/bstone.pkg "$GITHUB_WORKSPACE/dist"
-          ls -l "$GITHUB_WORKSPACE/dist"
+          sed -e "s|\$(epocroot)|${EPOCROOT}|Ig" -e 's|\$(platform)|gcce|Ig' -e 's|\$(target)|urel|Ig' \
+            src/symbian/sis/bstone.pkg > "$GITHUB_WORKSPACE/dist/bstone.pkg"
+          cd "$GITHUB_WORKSPACE/dist"
+          echo "--- files referenced by the pkg:"
+          MISSING=0
+          while IFS= read -r src; do
+            if [ -f "$src" ]; then echo "OK      $src"; else echo "MISSING $src"; MISSING=1; fi
+          done < <(sed -n 's/^"\([^"]*\)"-.*/\1/p' bstone.pkg)
+          if [ "$MISSING" = 1 ]; then
+            echo "::error::some files for the SIS were not produced (see MISSING above); the abld step uses -keepgoing, check build.log"
+            grep -n -i -E "elf2e32|error|\*\*\*" "$GITHUB_WORKSPACE/build.log" | grep -v "e32variant\|-Winvalid-offsetof" | tail -25 || true
+            exit 1
+          fi
+          # gnupoc makesis-4 prints its help page (exit 0, no .sis) when an argument starts with "/" (treated as a Windows-style switch) and
+          # rejects a bare relative output name ("invalid destination file"). So: try only relative / "./" arguments, and also a pkg whose
+          # file sources are copied next to it and referenced relatively. Success = non-empty bstone.sis and no help page in the output.
+          D="$PWD"
+          mkdir -p "$D/f"
+          sed -n 's/^"\([^"]*\)"-.*/\1/p' bstone.pkg | while IFS= read -r src; do cp -f "$src" "$D/f/"; done
+          sed -e 's|^"[^"]*/\([^/"]*\)"-|"f/\1"-|' bstone.pkg > bstonerel.pkg
+          made=0
+          i=0
+          try() {  # try <label> <cmd...>
+            i=$((i+1)); local lbl="$1"; shift
+            rm -f "$D/bstone.sis" "$D/bstonerel.sis"
+            ( cd "$D" && "$@" ) >"$D/makesis.$i.log" 2>&1 && rc=0 || rc=$?
+            [ -s "$D/bstonerel.sis" ] && [ ! -s "$D/bstone.sis" ] && mv "$D/bstonerel.sis" "$D/bstone.sis"
+            echo "makesis attempt $i ($lbl): exit $rc, sis size $(stat -c %s "$D/bstone.sis" 2>/dev/null || echo 0)"
+            if [ "$rc" = 0 ] && [ -s "$D/bstone.sis" ] && ! grep -q "PKG File format help" "$D/makesis.$i.log"; then made=1; return 0; fi
+            return 1
+          }
+          try "rel pkg, no sis arg"       makesis bstonerel.pkg ||
+          try "rel pkg, ./sis"            makesis ./bstonerel.pkg ./bstonerel.sis ||
+          try "abs-src pkg, no sis arg"   makesis bstone.pkg ||
+          try "abs-src pkg, ./sis"        makesis ./bstone.pkg ./bstone.sis ||
+          try "rel pkg, -d ."             makesis -d . bstonerel.pkg ||
+          try "rel pkg, -v, no sis arg"   makesis -v bstonerel.pkg || true
+          if [ "$made" != 1 ]; then
+            for f in "$D"/makesis.*.log; do
+              echo "::group::$(basename "$f") (first 40 lines)"; head -n 40 "$f"; echo "::endgroup::"
+            done
+            echo "::group::bstone.pkg with hidden characters"
+            cat -A bstone.pkg
+            echo "::endgroup::"
+            exit 1
+          fi
+          rm -rf bstone.pkg bstonerel.pkg makesis.*.log f
+          ls -l
 
       - uses: actions/upload-artifact@v4
         with:
           name: bstone-symbian3
-          path: dist/bstone.sisx
+          path: dist/bstone.sis
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: build-log
           path: build.log
+          if-no-files-found: ignore
+          retention-days: 3
