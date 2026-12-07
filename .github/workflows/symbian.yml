@@ -1570,7 +1570,10 @@ jobs:
           printf '#include <vector>\n#include <string>\n#include <memory>\n#include <functional>\n#include <chrono>\n#include <atomic>\n#include <algorithm>\n#include <unordered_map>\n#include <array>\n#include <mutex>\n#include <thread>\n#include <condition_variable>\nint main(){}\n' > /tmp/stdcheck.cpp
           # The real build gets extra include dirs from APP_LAYER_SYSTEMINCLUDE; mimic that: whenever a header is missing,
           # look for it in the SDK and add its directory, then retry (prints the dirs it needed).
-          PLAT=""
+          # abld compiles every file with -include <epoc32>/include/gcce/gcce.h (defines IMPORT_C, EXPORT_C, ...): do the same
+          GCCEH="$(find "${EPOCROOT}epoc32/include" -path '*gcce/gcce.h' | head -1)"
+          echo "prefix header: ${GCCEH:-not found}"
+          PLAT=""; [ -n "$GCCEH" ] && PLAT="-include $GCCEH"
           ok=0
           for i in $(seq 1 25); do
             if arm-none-symbianelf-g++ $STDF -fsyntax-only $PLAT -I src/symbian/shim/cxx /tmp/stdcheck.cpp > /tmp/stdcheck.out 2>&1; then ok=1; break; fi
