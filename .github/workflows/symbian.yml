@@ -1535,7 +1535,8 @@ jobs:
           GCCV=$(arm-none-symbianelf-gcc -dumpversion 2>/dev/null || echo 4)
           STDF="-std=gnu++14"
           LSXINC="$(cat "$HOME/libstdcxx/inc.txt")"
-          LSXF="-isystem $LSXINC -isystem $LSXINC/arm-none-symbianelf"
+          # libstdc++ wants the C headers it wraps (locale.h, wchar.h, ...): the SDK's Open C headers (stdapis has C headers only)
+          LSXF="-isystem $LSXINC -isystem $LSXINC/arm-none-symbianelf -isystem ${EPOCROOT}epoc32/include/stdapis"
           [ "${GCCV%%.*}" -lt 5 ] && { echo "::error::cross gcc $GCCV is too old for BStone (needs C++14)"; exit 1; }
           echo "STDF=$STDF" >> "$GITHUB_ENV"
           # shim/libc/{vector,string,new} are minimal stand-ins from another port; they would shadow the real libstdc++ headers
