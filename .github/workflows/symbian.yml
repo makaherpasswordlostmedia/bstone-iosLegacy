@@ -1496,12 +1496,23 @@ jobs:
           # autoconf cannot compute these constants without a target libc: same trick as GCC4Symbian/patch4libstdc++-v3.sh
           sed -i -E 's/as_fn_error \$\? "computing (EOF|SEEK_CUR|SEEK_END) failed" "\$LINENO" 5/$as_echo "computing \1 failed" >\&5/' "$C"
           sed -i -E '/ac_fn_c_compute_int .*ac_cv_sizeof_(void_p|long|int|short|char)"/ s/ +"\$ac_includes_default"//' "$C"
+          # GCC4Symbian's gcc was configured freestanding, so libstdc++ defaults to _GLIBCXX_HOSTED 0: force hosted.
+          CFG="--host=arm-none-symbianelf --build=$(gcc -dumpmachine) --prefix=$LSX --with-newlib --enable-hosted-libstdcxx --disable-multilib --disable-shared --disable-libstdcxx-pch --disable-nls --disable-option-checking"
           mkdir b && cd b
-          if ! ../"$C" --host=arm-none-symbianelf --build="$(gcc -dumpmachine)" --prefix="$LSX" --with-newlib --disable-multilib \
-               --disable-shared --disable-libstdcxx-pch --disable-nls --disable-option-checking > configure.out 2>&1; then
+          if ! ../"$C" $CFG > configure.out 2>&1; then
+            if grep -q "Link tests are not allowed" configure.out; then
+              # no libc to link against: let those probes simply fail instead of aborting configure
+              echo "retrying with link probes turned into failures"
+              sed -i 's/as_fn_error \$? "Link tests are not allowed after GCC_NO_EXECUTABLES." "\$LINENO" 5/false/' ../"$C"
+              cd .. && rm -rf b && mkdir b && cd b
+              ../"$C" $CFG > configure.out 2>&1 || true
+            fi
+          fi
+          if [ ! -f config.status ] || ! grep -q "_GLIBCXX_HOSTED" include/*/bits/c++config.h 2>/dev/null; then
             tail -n 40 configure.out; echo "--- config.log tail"; tail -n 60 config.log || true
             echo "::error::libstdc++-v3 configure failed"; exit 1
           fi
+          grep -rh "define _GLIBCXX_HOSTED" include/ | head -3
           make install-headers > install.out 2>&1 || { tail -n 40 install.out; echo "::error::libstdc++ install-headers failed"; exit 1; }
           D="$(find "$LSX/include/c++" -mindepth 1 -maxdepth 1 -type d | head -1)"
           test -f "$D/vector" || { echo "::error::no <vector> in $LSX"; find "$LSX" | head -30; exit 1; }
