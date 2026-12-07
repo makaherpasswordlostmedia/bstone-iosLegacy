@@ -1539,8 +1539,9 @@ jobs:
           LSXF="-isystem $LSXINC -isystem $LSXINC/arm-none-symbianelf -isystem ${EPOCROOT}epoc32/include/stdapis -isystem ${EPOCROOT}epoc32/include"
           [ "${GCCV%%.*}" -lt 5 ] && { echo "::error::cross gcc $GCCV is too old for BStone (needs C++14)"; exit 1; }
           echo "STDF=$STDF" >> "$GITHUB_ENV"
-          # shim/libc/{vector,string,new} are minimal stand-ins from another port; they would shadow the real libstdc++ headers
-          rm -f src/symbian/shim/libc/vector src/symbian/shim/libc/string src/symbian/shim/libc/new
+          # the extension-less headers in shim/libc (vector, string, new, ...) are minimal stand-ins from another port; they would shadow libstdc++
+          # Same for its cmath/cstdlib/ctime/cstdio/... wrappers (no .h): libstdc++ has the complete ones (std::time_t, std::rand, ...)
+          find src/symbian/shim/libc -maxdepth 1 -type f ! -name '*.h' -print -delete
           # this gcc target predefines none of the <stdint> type macros (libstdc++ and shim/libc/stdint.h use them): ILP32 ARM EABI.
           # Add every one that is missing.
           PREDEF="$(arm-none-symbianelf-gcc -dM -E -x c /dev/null)"
@@ -1553,6 +1554,17 @@ jobs:
                     "UINT_FAST8|unsigned int" "UINT_FAST16|unsigned int" "UINT_FAST32|unsigned int" "UINT_FAST64|long long unsigned int" \
                     "INTPTR|int" "UINTPTR|unsigned int" "INTMAX|long long int" "UINTMAX|long long unsigned int"; do
             n="__${kv%%|*}_TYPE__"; v="${kv#*|}"
+            echo "$PREDEF" | grep -q "define $n " || PRED="$PRED -D'$n=$v'"
+          done
+          for kv in "INT8_MAX|127" "INT16_MAX|32767" "INT32_MAX|2147483647" "INT64_MAX|9223372036854775807LL" \
+                    "UINT8_MAX|255" "UINT16_MAX|65535" "UINT32_MAX|4294967295U" "UINT64_MAX|18446744073709551615ULL" \
+                    "INT_LEAST8_MAX|127" "INT_LEAST16_MAX|32767" "INT_LEAST32_MAX|2147483647" "INT_LEAST64_MAX|9223372036854775807LL" \
+                    "UINT_LEAST8_MAX|255" "UINT_LEAST16_MAX|65535" "UINT_LEAST32_MAX|4294967295U" "UINT_LEAST64_MAX|18446744073709551615ULL" \
+                    "INT_FAST8_MAX|2147483647" "INT_FAST16_MAX|2147483647" "INT_FAST32_MAX|2147483647" "INT_FAST64_MAX|9223372036854775807LL" \
+                    "UINT_FAST8_MAX|4294967295U" "UINT_FAST16_MAX|4294967295U" "UINT_FAST32_MAX|4294967295U" "UINT_FAST64_MAX|18446744073709551615ULL" \
+                    "INTPTR_MAX|2147483647" "UINTPTR_MAX|4294967295U" "INTMAX_MAX|9223372036854775807LL" "UINTMAX_MAX|18446744073709551615ULL" \
+                    "SIZE_MAX|4294967295U" "PTRDIFF_MAX|2147483647"; do
+            n="__${kv%%|*}__"; v="${kv#*|}"
             echo "$PREDEF" | grep -q "define $n " || PRED="$PRED -D'$n=$v'"
           done
           echo "extra predefines:$PRED"
