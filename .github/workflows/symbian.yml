@@ -1513,7 +1513,7 @@ jobs:
             echo "::error::libstdc++-v3 configure failed"; exit 1
           fi
           grep -rh "define _GLIBCXX_HOSTED" include/ | head -3
-          make install-headers > install.out 2>&1 || { tail -n 40 install.out; echo "::error::libstdc++ install-headers failed"; exit 1; }
+          (make -C include install-headers || make -C include install) > install.out 2>&1 || { tail -n 40 install.out; echo "::error::libstdc++ install-headers failed"; exit 1; }
           D="$(find "$LSX/include/c++" -mindepth 1 -maxdepth 1 -type d | head -1)"
           test -f "$D/vector" || { echo "::error::no <vector> in $LSX"; find "$LSX" | head -30; exit 1; }
           find "$D" -name c++config.h
