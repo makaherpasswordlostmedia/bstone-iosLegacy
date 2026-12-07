@@ -1574,9 +1574,18 @@ jobs:
           GCCEH="$(find "${EPOCROOT}epoc32/include" -path '*gcce/gcce.h' | head -1)"
           echo "prefix header: ${GCCEH:-not found}"
           PLAT=""; [ -n "$GCCEH" ] && PLAT="-include $GCCEH"
+          # gcce.h pulls in symcpp.h, which declares its own std::nothrow_t etc. and clashes with libstdc++ <new>: skip it
+          # by pre-defining its include guard
+          SYMCPP="$(find "${EPOCROOT}epoc32/include" -name symcpp.h | head -1)"
+          if [ -n "$SYMCPP" ]; then
+            echo "--- head of symcpp.h:"; sed -n 1,30p "$SYMCPP"
+            G="$(sed -n 's/^#ifndef[[:space:]]\+\([A-Za-z_0-9]*\).*/\1/p' "$SYMCPP" | head -1)"
+            echo "symcpp.h guard: ${G:-none}"
+            [ -n "$G" ] && PLAT="$PLAT -D$G"
+          fi
           ok=0
           for i in $(seq 1 25); do
-            if arm-none-symbianelf-g++ $STDF -fsyntax-only $PLAT -I src/symbian/shim/cxx /tmp/stdcheck.cpp > /tmp/stdcheck.out 2>&1; then ok=1; break; fi
+            if arm-none-symbianelf-g++ $STDF -fsyntax-only $PLAT -I src/symbian/shim/cxx -I src/symbian/shim/libc /tmp/stdcheck.cpp > /tmp/stdcheck.out 2>&1; then ok=1; break; fi
             MISS="$(sed -n 's/.*fatal error: \([^:]*\): No such file or directory.*/\1/p' /tmp/stdcheck.out | head -1)"
             [ -n "$MISS" ] || break
             F="$(find "${EPOCROOT}epoc32/include" -path "*/$MISS" | head -1)"
