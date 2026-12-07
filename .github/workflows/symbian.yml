@@ -1541,6 +1541,12 @@ jobs:
           echo "STDF=$STDF" >> "$GITHUB_ENV"
           # shim/libc/{vector,string,new} are minimal stand-ins from another port; they would shadow the real libstdc++ headers
           rm -f src/symbian/shim/libc/vector src/symbian/shim/libc/string src/symbian/shim/libc/new
+          # this gcc target does not predefine __UINTPTR_TYPE__ / __INTPTR_TYPE__ (libstdc++ uses them): ILP32, so add them if missing
+          PREDEF="$(arm-none-symbianelf-gcc -dM -E -x c /dev/null)"
+          PRED=""
+          echo "$PREDEF" | grep -q '__UINTPTR_TYPE__' || PRED="$PRED -D'__UINTPTR_TYPE__=unsigned int'"
+          echo "$PREDEF" | grep -q '__INTPTR_TYPE__'  || PRED="$PRED -D'__INTPTR_TYPE__=int'"
+          echo "extra predefines:$PRED"
           # the Symbian build rules compile C++ as C++98 and ignore -std in the .mmp: wrap the cross compiler so that the
           # standard is the LAST option of every C++ compile (the last -std wins)
           for t in gcc g++ c++; do
@@ -1551,7 +1557,7 @@ jobs:
           #!/bin/bash
           cpp=0
           for a in "\$@"; do case "\$a" in *.cpp|*.cc|*.cxx) cpp=1;; esac; done
-          if [ \$cpp = 1 ]; then exec "$real.real" $LSXF \$(cat $HOME/extra-inc.txt 2>/dev/null) "\$@" $STDF; fi
+          if [ \$cpp = 1 ]; then exec "$real.real" $LSXF \$(cat $HOME/extra-inc.txt 2>/dev/null) $PRED "\$@" $STDF; fi
           exec "$real.real" "\$@"
           WRAP
             chmod +x "$real"
