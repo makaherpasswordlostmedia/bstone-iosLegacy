@@ -1570,6 +1570,11 @@ jobs:
             n="__${kv%%|*}__"; v="${kv#*|}"
             echo "$PREDEF" | grep -q "define $n " || PRED="$PRED -D'$n=$v'"
           done
+          # byte order (ARM EABI as used by Symbian is little endian)
+          for kv in "__ORDER_LITTLE_ENDIAN__|1234" "__ORDER_BIG_ENDIAN__|4321" "__ORDER_PDP_ENDIAN__|3412" "__BYTE_ORDER__|__ORDER_LITTLE_ENDIAN__" "__LITTLE_ENDIAN__|1"; do
+            n="${kv%%|*}"; v="${kv#*|}"
+            echo "$PREDEF" | grep -q "define $n " || PRED="$PRED -D'$n=$v'"
+          done
           echo "extra predefines:$PRED"
           # gcce.h (which abld pre-includes into every file) includes symcpp.h, whose own std::nothrow_t clashes with libstdc++
           # <new>. Make a copy without that include next to it; the wrapper below swaps it in for -include .../gcce.h.
@@ -1579,7 +1584,7 @@ jobs:
           sed '/symcpp\.h/d' "$GCCEH" > "${GCCEH%gcce.h}gcce_nosym.h"
           # the Symbian build rules compile C++ as C++98 and ignore -std in the .mmp: wrap the cross compiler so that the
           # standard is the LAST option of every C++ compile (the last -std wins)
-          for t in gcc g++ c++; do
+          for t in gcc g++ c++ cpp; do
             real=$(command -v arm-none-symbianelf-$t || true)
             [ -n "$real" ] || continue
             [ -e "$real.real" ] || mv "$real" "$real.real"
