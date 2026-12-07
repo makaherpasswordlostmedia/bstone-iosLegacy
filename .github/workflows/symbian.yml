@@ -1541,12 +1541,27 @@ jobs:
           echo "STDF=$STDF" >> "$GITHUB_ENV"
           # shim/libc/{vector,string,new} are minimal stand-ins from another port; they would shadow the real libstdc++ headers
           rm -f src/symbian/shim/libc/vector src/symbian/shim/libc/string src/symbian/shim/libc/new
-          # this gcc target does not predefine __UINTPTR_TYPE__ / __INTPTR_TYPE__ (libstdc++ uses them): ILP32, so add them if missing
+          # this gcc target predefines none of the <stdint> type macros (libstdc++ and shim/libc/stdint.h use them): ILP32 ARM EABI.
+          # Add every one that is missing.
           PREDEF="$(arm-none-symbianelf-gcc -dM -E -x c /dev/null)"
           PRED=""
-          echo "$PREDEF" | grep -q '__UINTPTR_TYPE__' || PRED="$PRED -D'__UINTPTR_TYPE__=unsigned int'"
-          echo "$PREDEF" | grep -q '__INTPTR_TYPE__'  || PRED="$PRED -D'__INTPTR_TYPE__=int'"
+          for kv in "INT8|signed char" "INT16|short int" "INT32|int" "INT64|long long int" \
+                    "UINT8|unsigned char" "UINT16|short unsigned int" "UINT32|unsigned int" "UINT64|long long unsigned int" \
+                    "INT_LEAST8|signed char" "INT_LEAST16|short int" "INT_LEAST32|int" "INT_LEAST64|long long int" \
+                    "UINT_LEAST8|unsigned char" "UINT_LEAST16|short unsigned int" "UINT_LEAST32|unsigned int" "UINT_LEAST64|long long unsigned int" \
+                    "INT_FAST8|int" "INT_FAST16|int" "INT_FAST32|int" "INT_FAST64|long long int" \
+                    "UINT_FAST8|unsigned int" "UINT_FAST16|unsigned int" "UINT_FAST32|unsigned int" "UINT_FAST64|long long unsigned int" \
+                    "INTPTR|int" "UINTPTR|unsigned int" "INTMAX|long long int" "UINTMAX|long long unsigned int"; do
+            n="__${kv%%|*}_TYPE__"; v="${kv#*|}"
+            echo "$PREDEF" | grep -q "define $n " || PRED="$PRED -D'$n=$v'"
+          done
           echo "extra predefines:$PRED"
+          # gcce.h (which abld pre-includes into every file) includes symcpp.h, whose own std::nothrow_t clashes with libstdc++
+          # <new>. Make a copy without that include next to it; the wrapper below swaps it in for -include .../gcce.h.
+          GCCEH="$(find "${EPOCROOT}epoc32/include" -path '*gcce/gcce.h' | head -1)"
+          test -n "$GCCEH" || { echo "::error::gcce.h not found in the SDK"; exit 1; }
+          grep -n "symcpp" "$GCCEH" || true
+          sed '/symcpp\.h/d' "$GCCEH" > "${GCCEH%gcce.h}gcce_nosym.h"
           # the Symbian build rules compile C++ as C++98 and ignore -std in the .mmp: wrap the cross compiler so that the
           # standard is the LAST option of every C++ compile (the last -std wins)
           for t in gcc g++ c++; do
@@ -1555,10 +1570,14 @@ jobs:
             [ -e "$real.real" ] || mv "$real" "$real.real"
             cat > "$real" <<WRAP
           #!/bin/bash
-          cpp=0
-          for a in "\$@"; do case "\$a" in *.cpp|*.cc|*.cxx) cpp=1;; esac; done
-          if [ \$cpp = 1 ]; then exec "$real.real" $LSXF \$(cat $HOME/extra-inc.txt 2>/dev/null) $PRED "\$@" $STDF; fi
-          exec "$real.real" "\$@"
+          cpp=0; args=()
+          for a in "\$@"; do
+            case "\$a" in *.cpp|*.cc|*.cxx) cpp=1;; esac
+            case "\$a" in *gcce/gcce.h) a="\${a%gcce.h}gcce_nosym.h";; esac
+            args+=("\$a")
+          done
+          if [ \$cpp = 1 ]; then exec "$real.real" $LSXF \$(cat $HOME/extra-inc.txt 2>/dev/null) $PRED "\${args[@]}" $STDF; fi
+          exec "$real.real" $PRED "\${args[@]}"
           WRAP
             chmod +x "$real"
             echo "wrapped $real"
@@ -1570,19 +1589,10 @@ jobs:
           printf '#include <vector>\n#include <string>\n#include <memory>\n#include <functional>\n#include <chrono>\n#include <atomic>\n#include <algorithm>\n#include <unordered_map>\n#include <array>\n#include <mutex>\n#include <thread>\n#include <condition_variable>\nint main(){}\n' > /tmp/stdcheck.cpp
           # The real build gets extra include dirs from APP_LAYER_SYSTEMINCLUDE; mimic that: whenever a header is missing,
           # look for it in the SDK and add its directory, then retry (prints the dirs it needed).
-          # abld compiles every file with -include <epoc32>/include/gcce/gcce.h (defines IMPORT_C, EXPORT_C, ...): do the same
-          GCCEH="$(find "${EPOCROOT}epoc32/include" -path '*gcce/gcce.h' | head -1)"
+          # abld pre-includes gcce.h (defines IMPORT_C, EXPORT_C, ...; the wrapper swaps in gcce_nosym.h): do the same
+          GCCEH="$(find "${EPOCROOT}epoc32/include" -path '*gcce/gcce_nosym.h' | head -1)"
           echo "prefix header: ${GCCEH:-not found}"
           PLAT=""; [ -n "$GCCEH" ] && PLAT="-include $GCCEH"
-          # gcce.h pulls in symcpp.h, which declares its own std::nothrow_t etc. and clashes with libstdc++ <new>: skip it
-          # by pre-defining its include guard
-          SYMCPP="$(find "${EPOCROOT}epoc32/include" -name symcpp.h | head -1)"
-          if [ -n "$SYMCPP" ]; then
-            echo "--- head of symcpp.h:"; sed -n 1,30p "$SYMCPP"
-            G="$(sed -n 's/^#ifndef[[:space:]]\+\([A-Za-z_0-9]*\).*/\1/p' "$SYMCPP" | head -1)"
-            echo "symcpp.h guard: ${G:-none}"
-            [ -n "$G" ] && PLAT="$PLAT -D$G"
-          fi
           ok=0
           for i in $(seq 1 25); do
             if arm-none-symbianelf-g++ $STDF -fsyntax-only $PLAT -I src/symbian/shim/cxx -I src/symbian/shim/libc /tmp/stdcheck.cpp > /tmp/stdcheck.out 2>&1; then ok=1; break; fi
