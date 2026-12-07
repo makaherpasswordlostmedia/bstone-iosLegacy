@@ -1536,7 +1536,13 @@ jobs:
           STDF="-std=gnu++14"
           LSXINC="$(cat "$HOME/libstdcxx/inc.txt")"
           # libstdc++ wants the C headers it wraps (locale.h, wchar.h, ...): the SDK's Open C headers (stdapis has C headers only)
-          LSXF="-isystem $LSXINC -isystem $LSXINC/arm-none-symbianelf -isystem ${EPOCROOT}epoc32/include/stdapis -isystem ${EPOCROOT}epoc32/include"
+          # abld compiles with -nostdinc, which also hides the compiler's own C++ support headers (<new>, <exception>,
+          # <initializer_list>, <typeinfo>: libsupc++) and its stddef.h/stdarg.h: add them back explicitly
+          GCCSUP="$(dirname "$(find "$HOME/gcc-builds" -type f -name initializer_list | head -1)")"
+          GCCINT="$(dirname "$(find "$HOME/gcc-builds" -type f -name stddef.h -path '*lib/gcc*' | head -1)")"
+          echo "gcc C++ support headers: $GCCSUP ; gcc internal headers: $GCCINT"
+          test -f "$GCCSUP/initializer_list" || { echo "::error::initializer_list not found in the GCC build"; exit 1; }
+          LSXF="-isystem $LSXINC -isystem $LSXINC/arm-none-symbianelf -isystem $GCCSUP -isystem $GCCSUP/arm-none-symbianelf -isystem $GCCINT -isystem ${EPOCROOT}epoc32/include/stdapis -isystem ${EPOCROOT}epoc32/include"
           [ "${GCCV%%.*}" -lt 5 ] && { echo "::error::cross gcc $GCCV is too old for BStone (needs C++14)"; exit 1; }
           echo "STDF=$STDF" >> "$GITHUB_ENV"
           # the extension-less headers in shim/libc (vector, string, new, ...) are minimal stand-ins from another port; they would shadow libstdc++
@@ -1545,6 +1551,7 @@ jobs:
           # shim ctype.h / stdio.h lack things libstdc++ wraps with "using ::x" (iscntrl, fpos_t, fscanf, asctime, ...):
           # use the SDK's complete Open C versions of these
           rm -fv src/symbian/shim/libc/ctype.h src/symbian/shim/libc/stdio.h src/symbian/shim/libc/time.h
+          rm -fv src/symbian/shim/libc/stddef.h   # gcc's own stddef.h (has max_align_t) is used instead
           # this gcc target predefines none of the <stdint> type macros (libstdc++ and shim/libc/stdint.h use them): ILP32 ARM EABI.
           # Add every one that is missing.
           PREDEF="$(arm-none-symbianelf-gcc -dM -E -x c /dev/null)"
@@ -1575,6 +1582,8 @@ jobs:
             n="${kv%%|*}"; v="${kv#*|}"
             echo "$PREDEF" | grep -q "define $n " || PRED="$PRED -D'$n=$v'"
           done
+          # libstdc++ was configured without a target libc, so its C99 feature switches are off: turn on what the Open C headers provide
+          PRED="$PRED -D_GLIBCXX_USE_C99_STDINT_TR1=1"
           echo "extra predefines:$PRED"
           # gcce.h (which abld pre-includes into every file) includes symcpp.h, whose own std::nothrow_t clashes with libstdc++
           # <new>. Make a copy without that include next to it; the wrapper below swaps it in for -include .../gcce.h.
@@ -1596,7 +1605,7 @@ jobs:
             case "\$a" in *gcce/gcce.h) a="\${a%gcce.h}gcce_nosym.h";; esac
             args+=("\$a")
           done
-          if [ \$cpp = 1 ]; then exec "$real.real" $LSXF \$(cat $HOME/extra-inc.txt 2>/dev/null) $PRED "\${args[@]}" $STDF; fi
+          if [ \$cpp = 1 ]; then exec "$real.real" $LSXF \$(cat $HOME/extra-inc.txt 2>/dev/null) $PRED "\${args[@]}" -include sys/types.h -include stdint.h $STDF; fi
           exec "$real.real" $PRED "\${args[@]}"
           WRAP
             chmod +x "$real"
