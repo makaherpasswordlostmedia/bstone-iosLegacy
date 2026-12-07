@@ -1469,14 +1469,66 @@ jobs:
             fi
           done
 
+      - name: Restore libstdc++ headers cache
+        id: cache-lsx
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/libstdcxx
+          key: symbian-libstdcxx-v1-${{ env.GCC4SYMBIAN_COMMIT }}
+
+      - name: Generate hosted libstdc++ headers (cache miss)
+        if: steps.cache-lsx.outputs.cache-hit != 'true'
+        run: |
+          set -eo pipefail
+          source "$HOME/symbian-env.sh"
+          # GCC4Symbian builds GCC with --disable-hosted-libstdcxx (freestanding: no <vector>, <string>, ...). BStone needs the
+          # hosted headers. Configure libstdc++-v3 of the SAME gcc version for arm-none-symbianelf (thread model "single" is
+          # inherited from the cross gcc, so no gthreads) and install only its headers; <mutex>/<thread> come from symbian/shim/cxx.
+          LSX="$HOME/libstdcxx"; mkdir -p "$LSX" "$HOME/lsx-src"; cd "$HOME/lsx-src"
+          for u in https://gcc.gnu.org/pub/gcc/releases/gcc-12.1.0/gcc-12.1.0.tar.xz \
+                   https://ftp.gnu.org/gnu/gcc/gcc-12.1.0/gcc-12.1.0.tar.xz \
+                   https://sourceware.org/pub/gcc/releases/gcc-12.1.0/gcc-12.1.0.tar.xz; do
+            wget -q -O gcc.tar.xz "$u" && break || true
+          done
+          test -s gcc.tar.xz || { echo "::error::could not download gcc-12.1.0 sources"; exit 1; }
+          tar xf gcc.tar.xz
+          C=gcc-12.1.0/libstdc++-v3/configure
+          # autoconf cannot compute these constants without a target libc: same trick as GCC4Symbian/patch4libstdc++-v3.sh
+          sed -i -E 's/as_fn_error \$\? "computing (EOF|SEEK_CUR|SEEK_END) failed" "\$LINENO" 5/$as_echo "computing \1 failed" >\&5/' "$C"
+          sed -i -E '/ac_fn_c_compute_int .*ac_cv_sizeof_(void_p|long|int|short|char)"/ s/ +"\$ac_includes_default"//' "$C"
+          mkdir b && cd b
+          if ! ../"$C" --host=arm-none-symbianelf --build="$(gcc -dumpmachine)" --prefix="$LSX" --with-newlib --disable-multilib \
+               --disable-shared --disable-libstdcxx-pch --disable-nls --disable-option-checking > configure.out 2>&1; then
+            tail -n 40 configure.out; echo "--- config.log tail"; tail -n 60 config.log || true
+            echo "::error::libstdc++-v3 configure failed"; exit 1
+          fi
+          make install-headers > install.out 2>&1 || { tail -n 40 install.out; echo "::error::libstdc++ install-headers failed"; exit 1; }
+          D="$(find "$LSX/include/c++" -mindepth 1 -maxdepth 1 -type d | head -1)"
+          test -f "$D/vector" || { echo "::error::no <vector> in $LSX"; find "$LSX" | head -30; exit 1; }
+          find "$D" -name c++config.h
+          grep -E "_GLIBCXX_HOSTED|_GLIBCXX_HAS_GTHREADS" "$(find "$D" -name c++config.h | head -1)" || true
+          echo "$D" > "$LSX/inc.txt"
+          rm -rf "$HOME/lsx-src"
+
+      - name: Save libstdc++ headers cache
+        if: steps.cache-lsx.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/libstdcxx
+          key: ${{ steps.cache-lsx.outputs.cache-primary-key }}
+
       - name: Force the C++ standard for C++ sources
         run: |
           set -eo pipefail
           source "$HOME/symbian-env.sh"
           GCCV=$(arm-none-symbianelf-gcc -dumpversion 2>/dev/null || echo 4)
           STDF="-std=gnu++14"
+          LSXINC="$(cat "$HOME/libstdcxx/inc.txt")"
+          LSXF="-isystem $LSXINC -isystem $LSXINC/arm-none-symbianelf"
           [ "${GCCV%%.*}" -lt 5 ] && { echo "::error::cross gcc $GCCV is too old for BStone (needs C++14)"; exit 1; }
           echo "STDF=$STDF" >> "$GITHUB_ENV"
+          # shim/libc/{vector,string,new} are minimal stand-ins from another port; they would shadow the real libstdc++ headers
+          rm -f src/symbian/shim/libc/vector src/symbian/shim/libc/string src/symbian/shim/libc/new
           # the Symbian build rules compile C++ as C++98 and ignore -std in the .mmp: wrap the cross compiler so that the
           # standard is the LAST option of every C++ compile (the last -std wins)
           for t in gcc g++ c++; do
@@ -1487,7 +1539,7 @@ jobs:
           #!/bin/bash
           cpp=0
           for a in "\$@"; do case "\$a" in *.cpp|*.cc|*.cxx) cpp=1;; esac; done
-          if [ \$cpp = 1 ]; then exec "$real.real" "\$@" $STDF; fi
+          if [ \$cpp = 1 ]; then exec "$real.real" $LSXF "\$@" $STDF; fi
           exec "$real.real" "\$@"
           WRAP
             chmod +x "$real"
