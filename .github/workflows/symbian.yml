@@ -1562,7 +1562,11 @@ jobs:
         run: |
           source "$HOME/symbian-env.sh"
           printf '#include <vector>\n#include <string>\n#include <memory>\n#include <functional>\n#include <chrono>\n#include <atomic>\n#include <algorithm>\n#include <unordered_map>\n#include <array>\n#include <mutex>\n#include <thread>\n#include <condition_variable>\nint main(){}\n' > /tmp/stdcheck.cpp
-          if ! arm-none-symbianelf-g++ $STDF -fsyntax-only -I src/symbian/shim/cxx /tmp/stdcheck.cpp; then
+          # the real build gets the platform include dirs from APP_LAYER_SYSTEMINCLUDE; mimic that for the check
+          PRIV="$(find "${EPOCROOT}epoc32/include" -name e32def_private.h | head -1)"
+          echo "e32def_private.h: ${PRIV:-not found}"
+          PLAT=""; [ -n "$PRIV" ] && PLAT="-isystem $(dirname "$PRIV")"
+          if ! arm-none-symbianelf-g++ $STDF -fsyntax-only $PLAT -I src/symbian/shim/cxx /tmp/stdcheck.cpp; then
             echo "::error::The cross toolchain has no usable libstdc++ headers. BStone needs the C++ standard library (see symbian/README.md, 'C++ runtime')."
             exit 1
           fi
