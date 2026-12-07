@@ -1542,9 +1542,9 @@ jobs:
           # the extension-less headers in shim/libc (vector, string, new, ...) are minimal stand-ins from another port; they would shadow libstdc++
           # Same for its cmath/cstdlib/ctime/cstdio/... wrappers (no .h): libstdc++ has the complete ones (std::time_t, std::rand, ...)
           find src/symbian/shim/libc -maxdepth 1 -type f ! -name '*.h' -print -delete
-          # shim ctype.h / stdio.h lack things libstdc++ wraps with "using ::x" (iscntrl, isgraph, fpos_t, fscanf, freopen, ...):
-          # use the SDK's complete Open C versions of these two
-          rm -fv src/symbian/shim/libc/ctype.h src/symbian/shim/libc/stdio.h
+          # shim ctype.h / stdio.h lack things libstdc++ wraps with "using ::x" (iscntrl, fpos_t, fscanf, asctime, ...):
+          # use the SDK's complete Open C versions of these
+          rm -fv src/symbian/shim/libc/ctype.h src/symbian/shim/libc/stdio.h src/symbian/shim/libc/time.h
           # this gcc target predefines none of the <stdint> type macros (libstdc++ and shim/libc/stdint.h use them): ILP32 ARM EABI.
           # Add every one that is missing.
           PREDEF="$(arm-none-symbianelf-gcc -dM -E -x c /dev/null)"
