@@ -1551,7 +1551,7 @@ jobs:
           #!/bin/bash
           cpp=0
           for a in "\$@"; do case "\$a" in *.cpp|*.cc|*.cxx) cpp=1;; esac; done
-          if [ \$cpp = 1 ]; then exec "$real.real" $LSXF "\$@" $STDF; fi
+          if [ \$cpp = 1 ]; then exec "$real.real" $LSXF \$(cat $HOME/extra-inc.txt 2>/dev/null) "\$@" $STDF; fi
           exec "$real.real" "\$@"
           WRAP
             chmod +x "$real"
@@ -1562,11 +1562,24 @@ jobs:
         run: |
           source "$HOME/symbian-env.sh"
           printf '#include <vector>\n#include <string>\n#include <memory>\n#include <functional>\n#include <chrono>\n#include <atomic>\n#include <algorithm>\n#include <unordered_map>\n#include <array>\n#include <mutex>\n#include <thread>\n#include <condition_variable>\nint main(){}\n' > /tmp/stdcheck.cpp
-          # the real build gets the platform include dirs from APP_LAYER_SYSTEMINCLUDE; mimic that for the check
-          PRIV="$(find "${EPOCROOT}epoc32/include" -name e32def_private.h | head -1)"
-          echo "e32def_private.h: ${PRIV:-not found}"
-          PLAT=""; [ -n "$PRIV" ] && PLAT="-isystem $(dirname "$PRIV")"
-          if ! arm-none-symbianelf-g++ $STDF -fsyntax-only $PLAT -I src/symbian/shim/cxx /tmp/stdcheck.cpp; then
+          # The real build gets extra include dirs from APP_LAYER_SYSTEMINCLUDE; mimic that: whenever a header is missing,
+          # look for it in the SDK and add its directory, then retry (prints the dirs it needed).
+          PLAT=""
+          ok=0
+          for i in $(seq 1 25); do
+            if arm-none-symbianelf-g++ $STDF -fsyntax-only $PLAT -I src/symbian/shim/cxx /tmp/stdcheck.cpp > /tmp/stdcheck.out 2>&1; then ok=1; break; fi
+            MISS="$(sed -n 's/.*fatal error: \([^:]*\): No such file or directory.*/\1/p' /tmp/stdcheck.out | head -1)"
+            [ -n "$MISS" ] || break
+            F="$(find "${EPOCROOT}epoc32/include" -path "*/$MISS" | head -1)"
+            [ -n "$F" ] || { echo "header $MISS not found in the SDK"; break; }
+            D="${F%/$MISS}"
+            echo "missing $MISS -> adding -isystem $D"
+            PLAT="$PLAT -isystem $D"
+          done
+          echo "extra include dirs needed: $PLAT"
+          echo "$PLAT" > "$HOME/extra-inc.txt"   # the compiler wrapper adds them to every C++ compile of the real build too
+          if [ "$ok" != 1 ]; then
+            cat /tmp/stdcheck.out | head -30
             echo "::error::The cross toolchain has no usable libstdc++ headers. BStone needs the C++ standard library (see symbian/README.md, 'C++ runtime')."
             exit 1
           fi
