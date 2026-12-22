@@ -1605,7 +1605,11 @@ jobs:
           # in machine/_types.h. Drop that one define (idempotent: the GCC build comes from the cache)
           sed -i -E 's|^#define[[:space:]]+__size_t[[:space:]]*$|/* __size_t: left to Open C */|' "$GCCINT/stddef.h"
           test -f "$GCCSUP/initializer_list" || { echo "::error::initializer_list not found in the GCC build"; exit 1; }
-          LSXF="-isystem $LSXINC -isystem $LSXINC/arm-none-symbianelf -isystem $GCCSUP -isystem $GCCSUP/arm-none-symbianelf -isystem $GCCINT -isystem ${EPOCROOT}epoc32/include/stdapis -isystem ${EPOCROOT}epoc32/include"
+          # fixed search order: shim C++ < libstdc++ < shim libc < gcc < SDK. abld's USERINCLUDE does not reliably win for <...>,
+          # and libstdc++ reaches the C headers with #include_next, so the shim must come AFTER it and BEFORE Open C
+          SHIM="$GITHUB_WORKSPACE/src/symbian/shim"
+          CF="-isystem $SHIM/libc -isystem $GCCINT"
+          LSXF="-isystem $SHIM/cxx -isystem $LSXINC -isystem $LSXINC/arm-none-symbianelf -isystem $GCCSUP -isystem $GCCSUP/arm-none-symbianelf -isystem $SHIM/libc -isystem $GCCINT -isystem ${EPOCROOT}epoc32/include/stdapis -isystem ${EPOCROOT}epoc32/include"
           [ "${GCCV%%.*}" -lt 5 ] && { echo "::error::cross gcc $GCCV is too old for BStone (needs C++14)"; exit 1; }
           echo "STDF=$STDF" >> "$GITHUB_ENV"
           # the extension-less headers in shim/libc (vector, string, new, ...) are minimal stand-ins from another port; they would shadow libstdc++
@@ -1667,7 +1671,7 @@ jobs:
             args+=("\$a")
           done
           if [ \$cpp = 1 ]; then exec "$real.real" $LSXF \$(cat $HOME/extra-inc.txt 2>/dev/null) $PRED "\${args[@]}" -include sys/types.h -include stdint.h $STDF; fi
-          exec "$real.real" $PRED "\${args[@]}"
+          exec "$real.real" $CF $PRED "\${args[@]}"
           WRAP
             chmod +x "$real"
             echo "wrapped $real"
