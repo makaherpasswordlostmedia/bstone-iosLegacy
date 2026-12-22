@@ -1539,6 +1539,9 @@ jobs:
           GCCSUP="$(dirname "$(find "$HOME/gcc-builds" -type f -name initializer_list | head -1)")"
           GCCINT="$(dirname "$(find "$HOME/gcc-builds" -type f -name stddef.h -path '*lib/gcc*' | head -1)")"
           echo "gcc C++ support headers: $GCCSUP ; gcc internal headers: $GCCINT"
+          # gcc's stddef.h does "#define __size_t" (empty), which breaks Open C's "typedef __uint32_t __size_t;"
+          # in machine/_types.h. Drop that one define (idempotent: the GCC build comes from the cache)
+          sed -i -E 's|^#define[[:space:]]+__size_t[[:space:]]*$|/* __size_t: left to Open C */|' "$GCCINT/stddef.h"
           test -f "$GCCSUP/initializer_list" || { echo "::error::initializer_list not found in the GCC build"; exit 1; }
           LSXF="-isystem $LSXINC -isystem $LSXINC/arm-none-symbianelf -isystem $GCCSUP -isystem $GCCSUP/arm-none-symbianelf -isystem $GCCINT -isystem ${EPOCROOT}epoc32/include/stdapis -isystem ${EPOCROOT}epoc32/include"
           [ "${GCCV%%.*}" -lt 5 ] && { echo "::error::cross gcc $GCCV is too old for BStone (needs C++14)"; exit 1; }
