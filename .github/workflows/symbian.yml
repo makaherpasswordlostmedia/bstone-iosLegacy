@@ -1644,7 +1644,7 @@ jobs:
           done
           # libstdc++ was configured without a target libc, so its C99 feature switches are off: turn on what the Open C headers provide
           PRED="$PRED -D_GLIBCXX_USE_C99_STDINT_TR1=1"
-          PRED="$PRED -D_GLIBCXX_USE_C99_STDIO=1 -D_GLIBCXX_USE_C99_STDLIB=1 -D_GLIBCXX_USE_C99_MATH_TR1=1 -D_GLIBCXX_HAVE_WCHAR_H=1 -D_GLIBCXX_HAVE_LOCALE_H=1"
+          PRED="$PRED -D_GLIBCXX_USE_C99_STDIO=1 -D_GLIBCXX_USE_C99_STDLIB=1 -D_GLIBCXX_USE_C99_MATH_TR1=1 -D_GLIBCXX_HAVE_LOCALE_H=1"
           echo "extra predefines:$PRED"
           # gcce.h (which abld pre-includes into every file) includes symcpp.h, whose own std::nothrow_t clashes with libstdc++
           # <new>. Make a copy without that include next to it; the wrapper below swaps it in for -include .../gcce.h.
